@@ -161,6 +161,7 @@ import std.traits;
 import std.typecons : Nullable, nullable;
 
 static import core.time;
+static import core.checkedint;
 
 /*******************************************************************************
 
@@ -550,8 +551,11 @@ package FR.Type parseField (alias FR)
     else static if (is(immutable(FR.Type) == immutable(core.time.Duration)))
     {
         if (scope mapping = node.asMapping())
-            return mapping.parseMapping!(StructFieldRef!DurationMapping)(
-                path, DurationMapping.make(defaultValue), ctx, null).opCast!Duration;
+        {
+            auto result = mapping.parseMapping!(StructFieldRef!DurationMapping)(
+                path, DurationMapping.make(defaultValue), ctx, null);
+            return wrapConstruct(result.opCast!Duration, path, node.location());
+        }
         throw new DurationTypeConfigException(node, path);
     }
 
@@ -763,14 +767,40 @@ private struct DurationMapping
             "minutes, seconds, msecs, usecs, hnsecs, nsecs) to be set");
     }
 
-    ///  Allow conversion to a `Duration`
-    public Duration opCast (T : Duration) () const scope @safe pure nothrow @nogc
+    /// Sums all components in hnsecs, using checked arithmetic.
+    /// Returns: `null` on success, otherwise the name of the component
+    ///          whose conversion or addition overflowed.
+    private string toHnsecs (out long total) const scope @safe pure nothrow @nogc
     {
-        return core.time.weeks(this.weeks) + core.time.days(this.days) +
-            core.time.hours(this.hours) + core.time.minutes(this.minutes) +
-            core.time.seconds(this.seconds) + core.time.msecs(this.msecs) +
-            core.time.usecs(this.usecs) + core.time.hnsecs(this.hnsecs) +
-            core.time.nsecs(this.nsecs);
+        bool overflow;
+        static foreach (name; AliasSeq!("weeks", "days", "hours", "minutes",
+                                        "seconds", "msecs", "usecs", "hnsecs"))
+        {
+            total = core.checkedint.adds(
+                total,
+                core.checkedint.muls(
+                    __traits(getMember, this, name).value,
+                    core.time.convert!(name, "hnsecs")(1),
+                    overflow),
+                overflow);
+            if (overflow)
+                return name;
+        }
+        // Same conversion as `core.time.nsecs`
+        total = core.checkedint.adds(total, this.nsecs.value / 100, overflow);
+        return overflow ? "nsecs" : null;
+    }
+
+    ///  Allow conversion to a `Duration`
+    ///  Throws: `Exception` if the total does not fit in a `Duration`
+    public Duration opCast (T : Duration) () const scope @safe pure
+    {
+        long total;
+        if (const overflowed = this.toHnsecs(total))
+            throw new Exception(
+                "Duration is out of range (overflows `Duration` at component `" ~
+                overflowed ~ "`)");
+        return core.time.hnsecs(total);
     }
 }
 

@@ -21,6 +21,8 @@ import configy.backend.node;
 import configy.backend.yaml;
 
 import std.format;
+import std.algorithm : canFind;
+import std.exception : assertThrown, collectException;
 
 import core.time;
 
@@ -134,6 +136,30 @@ unittest
         auto result = parseConfigString!Nested("timeout:\n  days: 10\n  minutes: 100\n  hours: 3\n", "/dev/null");
         assert(result.timeout == 10.days + 4.hours + 40.minutes);
     }
+}
+
+// Overflow of `Duration` must be detected
+unittest
+{
+    static struct Config { core.time.Duration timeout; }
+
+    // Wraps around to 1 msecs if unchecked
+    auto e1 = collectException!ConfigException(
+        parseConfigString!Config("timeout:\n  msecs: 1152921504606846977\n", "/dev/null"));
+    assert(e1 !is null);
+    assert(e1.toString().canFind("timeout"), e1.toString());
+    assert(e1.toString().canFind("out of range"), e1.toString());
+
+    // Negative overflow, wraps to a small positive value if unchecked
+    assertThrown!ConfigException(
+        parseConfigString!Config("timeout:\n  seconds: -1844674407370\n", "/dev/null"));
+
+    // Each component fits, only the sum overflows (long.max / 2 hnsecs each)
+    assertThrown!ConfigException(
+        parseConfigString!Config("timeout:\n  hnsecs: 4611686018427387903\n  msecs: 461168601842739\n", "/dev/null"));
+
+    // Large but valid
+    assert(parseConfigString!Config("timeout:\n  weeks: 1000\n", "/dev/null").timeout == 1000.weeks);
 }
 
 unittest
